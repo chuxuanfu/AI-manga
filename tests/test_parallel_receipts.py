@@ -30,7 +30,7 @@ class ParallelReceiptsTests(unittest.TestCase):
         packet=json.dumps({'message':{'content':'{"count":1}'},'done_reason':'stop'}).encode()
         with TemporaryDirectory() as tmp, patch.object(evidence,'RUNTIME',Path(tmp)), \
                 patch.object(evidence,'model_identity',return_value='weights-1') as identity, \
-                patch.object(evidence.shutil,'which',return_value=sys.executable), \
+                patch.object(evidence,'ollama_binary',return_value=sys.executable), \
                 patch.object(evidence.request,'urlopen',side_effect=lambda *a,**k:io.BytesIO(packet)) as query:
             url='http://127.0.0.1:12345/api/chat'
             with evidence.review_session() as timing:

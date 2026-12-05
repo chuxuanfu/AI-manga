@@ -9,9 +9,9 @@ import time
 from pathlib import Path
 from PIL import Image, ImageDraw
 
-from evidence import ask, backend, model_identity
+from evidence import REVIEW_MODEL, ask, backend, model_identity
 
-MODEL = 'qwen3.8:27b'
+MODEL = REVIEW_MODEL
 REVISION = 'print-inspection-48'
 SIDE = 1024
 OVERLAP = 96

@@ -8,7 +8,7 @@ from PIL import Image, ImageChops, ImageFilter
 from scipy import ndimage
 
 from erase import MODEL, erase_region
-from evidence import ask, backend
+from evidence import REVIEW_MODEL, ask, backend
 from manga_materials.automatic import probabilities
 from masks import refine_subject_mask
 
@@ -31,7 +31,7 @@ def placement_plan(image,instruction,brief):
             'type':'array','minItems':4,'maxItems':4,'items':point},
             'destination_foot':{'type':'array','minItems':2,'maxItems':2,'items':point},
             'scale':{'type':'number','minimum':.2,'maximum':1.8},'revealed_surface':{'type':'string'}}
-    tag='qwen3.8:27b'
+    tag=REVIEW_MODEL
     with backend(tag) as url:
         plan=json.loads(ask(url,[scene],'Assess a proposed scene correction. Set standalone true '
             'only if the existing fully visible actor or object has the correct identity and pose, '

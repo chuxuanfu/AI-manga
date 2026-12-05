@@ -21,6 +21,19 @@ from counts import reconcile, animals, inventory_counts
 
 RUNTIME = Path(__file__).resolve().parents[1]
 TAG = 'qwen3-vl:8b-instruct'
+LEGACY_REVIEW = 'qwen3.8:27b'
+QWEN4_REVIEW = 'qwen4:35b-a3b-nvfp4'
+APPLE = os.uname().sysname == 'Darwin' and os.uname().machine == 'arm64'
+REVIEW_MODEL = LEGACY_REVIEW if not APPLE or os.getenv('AIMANGA_QWEN_ROLLBACK') == '1' else QWEN4_REVIEW
+
+def ollama_binary():
+    if REVIEW_MODEL == QWEN4_REVIEW:
+        candidate = RUNTIME / 'tools/ollama-runtime-0.40.21/ollama'
+        if not os.access(candidate, os.X_OK):
+            raise RuntimeError('缺少项目专用 Ollama 0.40.21')
+        return str(candidate)
+    return shutil.which('ollama') or '/Applications/Ollama.app/Contents/Resources/ollama'
+
 WEIGHTS = RUNTIME/'models/visual_editor'
 INVENTORY = """Look at the picture itself. No target description is available. Enumerate EACH separate human individual visible, including people in the background. Describe each by distinct position, hair and clothing. Mention a possible mirror or portrait separately. Count the people and animals depicted as subjects of this scene in whatever medium is used. In a drawing, clay diorama, felt picture or silhouette, the represented human or animal counts. Report a portrait on a book cover, shadow, reflection or other picture within the scene separately. Describe the main objects, their construction and where hands, paws or objects make contact. Specify visible anomalies or uncertainty in the outlines. Report observations in fewer than 95 English words. Do not grade the image."""
 SCHEMA = {'type':'object','properties':{
@@ -39,7 +52,10 @@ def model_identity(tag):
 
 
 def available(tag=TAG):
-    return bool(shutil.which('ollama') or Path('/Applications/Ollama.app/Contents/Resources/ollama').is_file()) and bool(model_identity(tag))
+    try:
+        return os.access(ollama_binary(), os.X_OK) and bool(model_identity(tag))
+    except RuntimeError:
+        return False
 
 
 _active_reader=ContextVar('active_reader',default=None)
@@ -85,7 +101,7 @@ def backend(tag=TAG):
 @contextmanager
 def _local_service(tag,timings=None):
     """The inference service inherits the launcher's outbound-network denial."""
-    binary=shutil.which('ollama') or '/Applications/Ollama.app/Contents/Resources/ollama'
+    binary=ollama_binary()
     with socket.socket() as sock:
         sock.bind(('127.0.0.1',0));port=sock.getsockname()[1]
     address=f'127.0.0.1:{port}'
@@ -139,7 +155,7 @@ def ask(url,images,prompt,schema=None,tag=TAG,*,reason=False):
     if images or schema is None:
         return _model_answer(url,images,prompt,schema,tag,reason)
     identity=model_identity(tag)
-    executable=shutil.which('ollama') or '/Applications/Ollama.app/Contents/Resources/ollama'
+    executable=ollama_binary()
     if not identity:
         return _model_answer(url,images,prompt,schema,tag,reason)
     try:
@@ -183,7 +199,7 @@ def _model_answer(url,images,prompt,schema,tag,reason):
         encoded.append(base64.b64encode(buf.getvalue()).decode('ascii'))
     data={'model':tag,'stream':False,'options':{'temperature':0,'num_ctx':8192,'num_predict':360},
           'messages':[{'role':'user','content':prompt,'images':encoded}]}
-    if tag=='qwen3.8:27b':data['think']=reason
+    if tag in (LEGACY_REVIEW, QWEN4_REVIEW):data['think']=reason
     if schema:data['format']=schema
     # A two-sided four-axis assessment contains at least sixteen required fields.
     # Give wide structured answers room on their first decode, avoiding a full second vision pass.

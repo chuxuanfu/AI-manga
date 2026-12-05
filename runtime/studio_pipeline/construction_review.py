@@ -2,7 +2,7 @@
 import json
 import re
 from PIL import Image, ImageOps, ImageDraw
-from evidence import ask, available, backend, review_session, TAG
+from evidence import REVIEW_MODEL, ask, available, backend, review_session, TAG
 
 LARGE='qwen3-vl:32b-instruct'
 SCHEMA={'type':'object','properties':{
@@ -131,7 +131,7 @@ def verify_repair_location(url,im,result,tag,indicated=None):
     if state is None:
         from palm_review import hand_attachment,inspect_attachments
         if hand_attachment(target):
-            readings=inspect_attachments(url,im,box or indicated,target,('qwen3.8:27b',LARGE))
+            readings=inspect_attachments(url,im,box or indicated,target,(REVIEW_MODEL,LARGE))
             result['palm_attachment_review']=readings
             if readings['decision']=='coherent':
                 traces=readings['readings'][0]['result']['hands']
@@ -214,7 +214,7 @@ def review(im,brief,regions,path,detected=(),observed_people=0):
                     if 'abrupt_end' in (arms['left_end'],arms['right_end']) or ('initial_detail' in arms and 'unclear' in (arms['left_end'],arms['right_end'])):
                         disputed_arms=True
         if disputed_arms:
-            audit_tag='qwen3.8:27b'
+            audit_tag=REVIEW_MODEL
             audit=None
             if available(audit_tag):
                 with backend(audit_tag) as address:
@@ -556,7 +556,7 @@ def scoped_repair_direction(planned, requested):
 def plan_local_repair(image, box, target, instruction, medium, directory, stage, brief=None):
     """Locate the complete local attachment when a review box describes only a damaged tip."""
     import hashlib
-    model='qwen3.8:27b'
+    model=REVIEW_MODEL
     w,h=image.size
     l,t,r,b=[v*n/1000 for v,n in zip(box,image.size*2)]
     span=min(max(w,h), max(2.8*max(r-l,b-t), .22*min(w,h)))
@@ -734,7 +734,7 @@ def verify_pocket_occlusion(url,im,detected,prior):
             'other_arm':{'enum':['both_accounted_for_by_pockets','hidden_behind_torso','visible_attached_hand','unresolved_or_broken']},
             'arm_paths':{'type':'string'},'unsupported_end':{'type':'boolean'}}
     candidates=[]
-    for tag in ('qwen3.8:27b',LARGE):
+    for tag in (REVIEW_MODEL,LARGE):
         reading=json.loads(ask(url,[view,board],
             'First view is the whole detected person. The numbered sections are parts of that same person. '
             'Trace every visible arm. List the numbered cells containing the actual junction of a sleeve '

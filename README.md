@@ -6,6 +6,8 @@
 
 下载仓库 ZIP 并解压，或用 Git 克隆。**第一次和以后都打开同一个文件 `Studio.command`**。首次运行会从上游下载 Python、ComfyUI、Ollama、绘图和审图模型到项目的 `runtime/`。中断后重新打开可继续安装。安装成功后可以断网生成，无需账户、API 密钥或订阅。
 
+Apple Silicon 上，原 Qwen3.8 27B 的画面复核、局部修复判断和印刷质检路径改用 Qwen4 35B-A3B NVFP4（约 36 GB 下载、Ollama 0.40.21）。绘图模型及其他视觉模型不变。需要回退时，用终端执行 `AIMANGA_QWEN_ROLLBACK=1 ./Studio.command`（保留旧 Ollama 和 Qwen3.8 权重）。
+
 macOS 使用 Apple Silicon，本项目在配有 64 GB 统一内存的 M4 Max 上开发。Linux 安装脚本支持 x86-64、Bash、curl 和兼容的 GPU 驱动，神经放大需要 Vulkan。Windows 可在具备相同 GPU 能力的 Linux 环境中使用。基础安装建议预留 120 GB。64 GiB 及以上的 Apple Silicon 或显存达到 48 GiB 的 CUDA 设备，安装器另外下载约 59 GB 的 Qwen-Image-2512 起稿与 Qwen-Image-Edit-2511 返修组件，另含约 7.3 GB 的 SeedVR2 图像重建模型，建议共预留 195 GB 以上。新克隆中可以执行以下命令。
 
 ```bash

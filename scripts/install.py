@@ -22,7 +22,9 @@ TOOLS=RT/'tools'
 MAC=sys.platform=='darwin'
 COMFY=RT/'ComfyUI'
 COMMIT='a277b5bf213e8a44fa34817b7770b54f86ef4cea'
-TAGS=('qwen3-vl:8b-instruct','qwen3-vl:32b-instruct','qwen3.8:27b')
+APPLE=MAC and platform.machine()=='arm64'
+TAGS=('qwen3-vl:8b-instruct','qwen3-vl:32b-instruct',
+      'qwen4:35b-a3b-nvfp4' if APPLE else 'qwen3.8:27b')
 
 def sha(path):
     with path.open('rb') as source:
@@ -110,6 +112,16 @@ def install_superres():
     (dest/'realesrgan-ncnn-vulkan').chmod(0o755)
 
 def install_ollama():
+    if APPLE:
+        dest=TOOLS/'ollama-runtime-0.40.21'
+        binary=dest/'ollama'
+        if not os.access(binary,os.X_OK):
+            archive=CACHE/'ollama-darwin-0.40.21.tgz'
+            fetch('https://github.com/ollama/ollama/releases/download/v0.40.21/ollama-darwin.tgz',
+                  archive,'f6eb3742fafa6ed9bfe337ddcb8047a4fc369bb75f4eb4097761624e19c012ac')
+            unpack(archive,dest)
+            if not os.access(binary,os.X_OK):raise RuntimeError('Qwen4 Ollama binary missing')
+        return binary
     ollama=TOOLS/'bin/ollama'
     if not ollama.is_file():
         name='ollama-darwin.tgz' if MAC else 'ollama-linux-amd64.tar.zst'

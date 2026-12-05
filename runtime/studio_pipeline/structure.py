@@ -3,7 +3,7 @@ import json
 import re
 
 from PIL import Image, ImageDraw, ImageOps
-from evidence import ask, available, backend
+from evidence import REVIEW_MODEL, ask, available, backend
 
 SCHEMA = {
     'type':'object','properties':{
@@ -180,8 +180,8 @@ def inspect_structure(im,detected,proof,observed_counts=None,brief=''):
             instruction=('Trace this single human figure in the whole illustration to the actual image border. Do hips, thighs or lower garments visibly continue across the frame so the feet are outside the picture? '
                          'Choose visible_frame_exit only when the contour reaches a named outer edge and the visible parts connect continuously to the torso. '
                          'A limb ending or dissolving inside the image, changing into clothing or merging into the ground is not a frame exit. Judge only the visible anatomy. Describe the specific crossing.')
-            with backend('qwen3.8:27b') as address:
-                boundary=json.loads(ask(address,[whole],instruction,schema,tag='qwen3.8:27b'))
+            with backend(REVIEW_MODEL) as address:
+                boundary=json.loads(ask(address,[whole],instruction,schema,tag=REVIEW_MODEL))
             result['frame_boundary_check']=boundary
             if boundary.get('outcome')=='visible_frame_exit' and boundary.get('edge') in ('top','bottom','left','right') and boundary.get('evidence','').strip():
                 result.update(verdict='coherent',support_or_occlusion=boundary['evidence'])
