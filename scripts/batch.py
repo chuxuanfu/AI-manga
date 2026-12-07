@@ -63,11 +63,20 @@ def collect(folder, case, job):
     with Image.open(art) as im:
         if im.size!=(round(3840*a/max(a,b)),round(3840*b/max(a,b))):return None
         im.thumbnail((540,400))
-        temp=thumb.with_suffix('.tmp')
-        im.convert('RGB').save(temp,format='JPEG',quality=85);temp.replace(thumb)
-    temp=final.with_suffix('.tmp')
-    temp.unlink(missing_ok=True)
-    os.link(art.resolve(),temp);temp.replace(final)
+        thumbnail_temp = thumb.with_suffix('.tmp')
+        try:
+            im.convert('RGB').save(thumbnail_temp, format='JPEG', quality=85)
+            thumbnail_temp.replace(thumb)
+        finally:
+            thumbnail_temp.unlink(missing_ok=True)
+    final_temp = final.with_suffix('.tmp')
+    final_temp.unlink(missing_ok=True)
+    try:
+        os.link(art.resolve(), final_temp)
+        final_temp.replace(final)
+    finally:
+        # Replacing a hard link to the same inode can leave both names in place.
+        final_temp.unlink(missing_ok=True)
     return dict(status='manual' if manual else 'approved',file=str(final.relative_to(folder)),
                 thumbnail=str(thumb.relative_to(folder)),reason=state.get('delivery_reason',''))
 
