@@ -14,17 +14,18 @@ _package_parent = Path(__file__).resolve().parents[1]
 # The same module runs both from the project and as an installed ComfyUI node.
 _runtime = _package_parent.parent / "runtime" if _package_parent.name == "extensions" else _package_parent.parent.parent
 MODEL_ROOT = _runtime / "models"
-INSTRUCTION = """You plan a Japanese anime illustration and the actual surfaces worth detailing.
+INSTRUCTION = """You plan an image in the user's requested medium and identify surfaces worth detailing.
 Read the user's scene in any language. Return ONLY a JSON object with these keys:
 "caption": an English image-generation prompt, a concise faithful translation of the user's description.
 "medium": a short English phrase containing ONLY an explicitly requested visual medium or style. Use an empty string if unspecified.
+"profile": one of "anime", "photography", "abstract", "other", "unspecified". Classify the intended look of the whole wallpaper, even when implied by its optical or rendering instructions. Use "other" for explicitly requested media outside these profiles. A photograph, drawing or abstract artwork depicted as an object in the scene does not determine the profile. Use "unspecified" if there is no clear style evidence.
 "palette": array of {"source":"exact color phrase copied from the request","english":"precise English color name"}. For a requested overall palette only. Translate modifiers (e.g. 奶油白 means cream white, not generic white); one entry per named shade. 黑白木刻 has a black and white palette. Empty array when only individual objects have specified colors.
 "art_direction": faithfully translate explicit stylistic tradition, characteristics of the requested paint, lighting direction, treatment of edges and composition constraints into English. Do not invent a lighting or edge style. Keep every named color in a limited palette even if an object also has that color. Empty string when unspecified. Use established medium terminology, for example 水粉 is gouache, 水彩 is watercolor, 木刻 is woodcut.
 "surfaces": up to six different entries {"part":"short English noun phrase naming a concrete visible object","material":"short English material name"}.
 Use an object's visible noun for part, for example white rabbit, blue apron, ceramic teapot. No positions or coordinates.
 Keep the specified animals, people, actions, colors, location, medium, palette and graphic treatment. Never add people, style names or objects that were not requested.
 For an identifiable material use fur, knit, fiber, wicker, wood, stone, crust, metal, ceramic, leather, glass, paper or another accurate material. Do not describe skin, eyes or the sky as textured material.
-Example output: {"caption":"a child reading on a bench beside a copper kettle","medium":"","palette":[],"art_direction":"","surfaces":[{"part":"copper kettle","material":"copper"},{"part":"wooden bench","material":"wood"},{"part":"open book","material":"paper"}]}"""
+Example output: {"caption":"a child reading on a bench beside a copper kettle","medium":"","profile":"unspecified","palette":[],"art_direction":"","surfaces":[{"part":"copper kettle","material":"copper"},{"part":"wooden bench","material":"wood"},{"part":"open book","material":"paper"}]}"""
 
 
 
@@ -60,7 +61,7 @@ def clean_plan(plan,prompt):
         for item in (palette,plan.get("art_direction","")):
             if isinstance(item,str) and item.strip() and item.strip().casefold() not in caption.casefold():
                 caption=caption.rstrip(". ")+". "+item.strip()
-    return caption,json.dumps(surfaces[:6],ensure_ascii=False),medium
+    return caption,json.dumps(surfaces[:6],ensure_ascii=False),medium,plan.get("profile","unspecified")
 
 
 def dedicated_plan(prompt):
@@ -68,8 +69,9 @@ def dedicated_plan(prompt):
     if pipeline not in sys.path:sys.path.insert(0,pipeline)
     from evidence import TAG,ask,available,backend,model_identity
     if not available():return None
-    schema={"type":"object","properties":{"caption":{"type":"string"},"medium":{"type":"string"},"palette":{"type":"array","items":{"type":"object","properties":{"source":{"type":"string"},"english":{"type":"string"}},"required":["source","english"]}},"art_direction":{"type":"string"},
-            "surfaces":{"type":"array","items":{"type":"object","properties":{"part":{"type":"string"},"material":{"type":"string"}},"required":["part","material"]}}},"required":["caption","medium","palette","art_direction","surfaces"]}
+    schema={"type":"object","properties":{"caption":{"type":"string"},"medium":{"type":"string"},
+            "profile":{"enum":["anime","photography","abstract","other","unspecified"]},"palette":{"type":"array","items":{"type":"object","properties":{"source":{"type":"string"},"english":{"type":"string"}},"required":["source","english"]}},"art_direction":{"type":"string"},
+            "surfaces":{"type":"array","items":{"type":"object","properties":{"part":{"type":"string"},"material":{"type":"string"}},"required":["part","material"]}}},"required":["caption","medium","profile","palette","art_direction","surfaces"]}
     instructions=INSTRUCTION+" Translate every visual detail into idiomatic English, including media such as stop-motion clay. Only describe materials belonging to actual objects. Scene: "
     key=hashlib.sha256(json.dumps([prompt,instructions,schema,model_identity(TAG)],sort_keys=True,
                                   ensure_ascii=False).encode()).hexdigest()
@@ -141,17 +143,20 @@ def fallback_plan(prompt):
     del model
     gc.collect()
     plan["caption"]=caption
-    return clean_plan(plan,prompt) or (prompt,"[]","")
+    return clean_plan(plan,prompt) or (prompt,"[]","","unspecified")
 
 
 
 def plan_scene(request):
-    caption,surfaces,_=_plan(request)
-    return caption,surfaces
+    return _plan(request)[:2]
 
 
 def requested_medium(request):
     return _plan(request)[2]
+
+
+def planned_profile(request):
+    return _plan(request)[3]
 
 
 class ScenePlanner:

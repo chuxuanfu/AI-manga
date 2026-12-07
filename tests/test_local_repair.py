@@ -871,15 +871,21 @@ class LocalRepairTests(unittest.TestCase):
 
     def test_review_reads_current_pixels_before_receiving_the_past_diagnosis(self):
         image = Image.new('RGB', (64, 64))
+        context = Image.new('RGB', (96, 64))
         diagnosis = 'Historic blurred pattern on the plate.'
         inventory = {'visible': 'Ceramic surface', 'condition': 'Even finish.'}
-        for state, expected in [('resolved_in_view', 'clear'), ('present', 'uncertain'), ('indeterminate', 'uncertain')]:
-            answer = {'trace': 'Uniform plate surface.', 'defect_now': state}
+        checks = [('resolved_in_view', True, 'clear'), ('present', True, 'uncertain'),
+                  ('indeterminate', False, 'uncertain'), ('resolved_in_view', False, 'uncertain')]
+        for state, same_part, expected in checks:
+            answer = {'trace': 'Uniform plate surface.', 'defect_now': state, 'matching_part_visible': same_part}
             with patch('print_judge.ask', side_effect=[json.dumps(inventory), json.dumps(answer)]) as ask, patch(
                     'print_judge.judge_view', return_value={'decision': 'clear', 'evidence': 'Even surface.'}):
-                row, record = inspect_repaired_region(None, image, diagnosis, 'Ceramic still life')
+                row, record = inspect_repaired_region(None, image, diagnosis, 'Ceramic still life',
+                                                      context=context, same_candidate=True)
             self.assertNotIn(diagnosis, ask.call_args_list[0].args[2])
             self.assertIn(diagnosis, ask.call_args_list[1].args[2])
+            self.assertIn('these same pixels', ask.call_args_list[1].args[2])
+            self.assertTrue(all(call.args[1] == [image,context] for call in ask.call_args_list))
             self.assertEqual(row['decision'], expected)
             self.assertEqual(record['inventory'], inventory)
 

@@ -32,8 +32,13 @@ def workmanship_confirmed(record, digest):
             review=row.get('review',{})
             if 'art_direction' in review:
                 from art_direction import POLICY, ready
+                from style_profiles import PROFILES
+                style=PROFILES.get(record.get('style_profile'))
+                source_hash=record.get('自动定稿',{}).get('对照指纹') if style else None
+                if style and not source_hash:
+                    return False
                 return (record.get('art_policy')==POLICY and review.get('status')=='pass'
-                        and ready(review['art_direction']))
+                        and ready(review['art_direction'],record.get('prompt',''),style=style,source_hash=source_hash))
             from reference_review import confirmed_final_comparison
             return review.get('status')=='pass' and confirmed_final_comparison(review.get('参考比较') or {})
     return False
@@ -399,9 +404,15 @@ def run(args,job,entry):
             if getattr(args,'aspect','auto')!='auto':options+=['--aspect',args.aspect]
             if args.base_model!='auto':options+=['--base-model',args.base_model]
             if args.print_method!='auto':options+=['--print-method',args.print_method]
+            if getattr(args,'profile','auto')!='auto':options+=['--profile',args.profile]
             if args.candidates:options+=['--candidates',str(args.candidates)]
             state=dict(prompt=args.prompt.strip(),seed=args.seed if args.seed is not None else secrets.randbelow(2**45),
                        delivery_edge=7680 if args.eight_k else 3840,options=options,rounds=[],status='准备离线出片',port=args.port)
+        if manifest.exists() and getattr(args,'profile','auto')!='auto':
+            options=state['options']
+            prior=options[options.index('--profile')+1] if '--profile' in options else 'auto'
+            if args.profile!=prior:
+                raise SystemExit('更换壁纸风格需要新任务目录。')
         if state.get('status')==MANUAL and not (args.skip_focus is not None or args.eight_k and state.get('delivery_edge')==3840):
             print(MANUAL,job/MANUAL_FILE,flush=True)
             return 3
@@ -510,6 +521,8 @@ def run(args,job,entry):
                 baseline,printed=row['reinspection_pair']
                 aspect=options[options.index('--aspect')+1] if '--aspect' in options else 'auto'
                 options=['--reviewed-image',baseline,'--review-print',printed,'--aspect',aspect]
+            if '--reviewed-image' in options and '--profile' not in options and state.get('style_profile'):
+                options.extend(['--profile',state['style_profile']])
             if '--max-redraws' in state['options'] and '--max-redraws' not in options:
                 options.extend(['--max-redraws',state['options'][state['options'].index('--max-redraws')+1]])
             if edit:row['skip_focus']=args.skip_focus
@@ -529,9 +542,11 @@ def run(args,job,entry):
                     row['status']='运行中';state['status']='离线审图与返修中'
                     save(job,state)
                 code,deadline=run_worker(command,job,folder,state['port'],clock)
-                if deadline:return finish_manual(deadline)
                 outcome=folder/'review.json'
                 record=json.loads(outcome.read_text()) if outcome.is_file() else {}
+                if record.get('style_profile'):
+                    state.update(style_profile=record['style_profile'],style_selection=record['style_selection'])
+                if deadline:return finish_manual(deadline)
                 if code==0 and record.get('status')=='已通过离线终审':break
                 if code==2 and (record.get('status')==RETOUCH or record.get('status','').startswith('未达标')):break
                 row['status']='运行中断';state['status']='本地运行中断，正在恢复' if retry<2 else '本地运行故障，已保存进度'

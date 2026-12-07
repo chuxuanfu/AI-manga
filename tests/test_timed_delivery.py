@@ -32,6 +32,9 @@ class TimedDeliveryTests(unittest.TestCase):
             repair=folder/'repair.png'
             Image.new('RGB',(3840,2160),'green').save(repair)
             deadlines.checkpoint(folder,repair,'repair',print_ready=True)
+            draft_revision=folder/'unfinished-draft.png'
+            Image.new('RGB',(1920,1080),'red').save(draft_revision)
+            deadlines.checkpoint(folder,draft_revision,'unfinished-draft')
             resumed=deadlines.begin(job,'Moonlit garden','16:9')
             self.assertEqual(deadlines.boundary(job,resumed)[0],ready+900)
             state={}

@@ -219,34 +219,58 @@ def same_defect_field(previous, current, box):
     return ImageChops.difference(previous.crop(bounds).convert('RGB'),current.crop(bounds).convert('RGB')).getbbox() is None
 
 
-def inspect_repaired_region(url, image, history, brief):
-    """Record the present appearance before exposing the reader to a past diagnosis."""
+def concrete_part_trace(value):
+    return (isinstance(value,str) and bool(value.strip())
+            and value.strip().casefold() not in {'present','resolved_in_view','indeterminate','true','false'})
+
+
+def inspect_repaired_region(url, image, history, brief, *, context, same_candidate=False):
+    """Identify the actual subject before deciding a localized finding has cleared."""
+    images=[image,context]
+    framing=('Image 1 is the exact detail. Image 2 locates it within the whole artwork and surrounding subject. '
+             'Use it to identify which object owns the visible edges and how they attach. ')
     observed={'type':'object','properties':{'visible':{'type':'string'},'condition':{'type':'string'}},
               'required':['visible','condition']}
-    inventory=json.loads(ask(url,[image],
-        'Describe this detail in the supplied image. Which surfaces and contours are visible? Trace '
-        'their edges and connections. Describe any actual visible damage, anomalous geometry or '
-        'unresolved detail. The last edit and the earlier image are unavailable. Be concise.',
+    inventory=json.loads(ask(url,images,framing+
+        'Describe the surfaces and contours visible in image 1 and trace their edges and connections. '
+        'Describe any visible damage, anomalous geometry or unresolved detail. Be concise.',
         observed,tag=MODEL))
-    fields={'trace':{'type':'string'},'defect_now':{'enum':['resolved_in_view','present','indeterminate']}}
-    verdict=json.loads(ask(url,[image],
-        'This image shows the CURRENT print crop. Before reading any history a reader observed: '
-        +json.dumps(inventory,ensure_ascii=False)+'. An OLD version was flagged for: '+history+
-        '. Compare that historical claim with the current pixels. In trace give a concrete, current '
-        'visual observation in your own words. Is the historical defect visible NOW? Choose resolved_in_view only '
-        'when the affected surface or attachment is in view and its current appearance resolves '
-        'that claim; present for a visible defect; indeterminate if untraceable or partly out of view. '
+    fields={'trace':{'type':'string'},'matching_part_visible':{'type':'boolean'},
+            'defect_now':{'enum':['resolved_in_view','present','indeterminate']}}
+    source='The whole-image review of these same pixels raised: ' if same_candidate else 'A previous review raised: '
+    verdict=json.loads(ask(url,images,framing+
+        'Before reading any diagnosis a reader observed: '+json.dumps(inventory,ensure_ascii=False)+'. '
+        +source+history+'. Verify that claim against the current pixels. Use matching_part_visible only '
+        'if image 1 and its context identify the same affected part of the same subject. A different object, '
+        'an absent part, or an unidentifiable crop cannot clear the claim. In trace name the affected subject '
+        'and its visible boundary or connection. Choose resolved_in_view only when that boundary resolves '
+        'the claim, present for a visible defect, or indeterminate if the part cannot be traced. '
         'Consider the current request: '+brief,{'type':'object','properties':fields,'required':list(fields)},tag=MODEL))
-    if (verdict['defect_now']=='resolved_in_view' and verdict['trace'].strip()
+    if (verdict['defect_now']=='resolved_in_view' and concrete_part_trace(verdict['trace'])
+            and verdict.get('matching_part_visible') is True
             and inventory['visible'].strip() and inventory['condition'].strip()):
         row=dict(decision='clear',operation='none',target='',fix='',left=0,top=0,right=0,bottom=0,
                  evidence=verdict['trace'])
     else:
-        row=judge_view(url,image,GUIDE+' Inspect the current pixels. Locate this reported concern only '
-                       'if visible: '+verdict['trace']+' '+brief)
+        row=judge_view(url,image,GUIDE+' '+framing+' Identify the affected part in context before clearing '
+                       'the claim. Check this concern in the current pixels: '+history+' '+brief,overview=context)
         if row['decision']=='clear':
             row=dict(row,decision='uncertain',evidence=verdict['trace'])
-    return row,{'inventory':inventory,'current_condition':verdict}
+    return row,{'inventory':inventory,'current_condition':verdict,'whole_context_visible':True}
+
+
+STRUCTURAL_RELATION=re.compile(
+    r'\b(?:anatom\w*|physically|structural\w*|attach\w*|disconnect\w*|connect\w*|'
+    r'limb\w*|occlu\w*|unsupported|floating|fused|detached|impossible)\b|连接|承托|遮挡|肢体|结构',
+    re.I,
+)
+
+
+def confirmed_current_concern(check, finding):
+    """Require corroboration for a reported physical contradiction in this render."""
+    condition=(check or {}).get('current_condition') or {}
+    return (condition.get('matching_part_visible') is True and condition.get('defect_now')=='present'
+            and concrete_part_trace(condition.get('trace')) and bool(STRUCTURAL_RELATION.search(finding)))
 
 
 def native_review_key(image, rect, size, prompt, model_id):
@@ -287,6 +311,30 @@ def inspect_native(url,image,prompt):
         if localized['decision']!='clear':return localized
         # Keep the original suspicion until the existing wider-context check resolves it.
     return dict(row,operation='none',target='',fix='',left=0,top=0,right=0,bottom=0)
+
+
+def profile_detail_treatment(url, pair, context, style, brief):
+    """Recheck a disputed soft detail in the selected medium and actual focus hierarchy."""
+    fields={
+        'evidence':{'type':'string'},
+        'treatment':{'type':'string','enum':['intentional','degraded','unresolved']},
+        'required_forms_readable':{'type':'boolean'},
+        'visible_artifact':{'type':'boolean'},
+    }
+    prompt=(
+        'Images 1 and 2 are the same site from the source and exact print. Image 3 shows where it lies in '
+        'the scene. Name the part visible in image 2 and trace its boundary. Assess whether its treatment '
+        'supports the intended focus and medium. Use intentional only when the necessary contours and '
+        'material cues are readable at their role in the composition and there is no visible texture loss, '
+        'edge ringing, seam, deformation or other new artifact. A stylized wood fill, distant optical blur '
+        'or an untextured gradient can be deliberate. A blurred focal subject or unreadable required structure '
+        'cannot pass. Give a concrete visible reason. '+style.finish+' Brief: '+brief
+    )
+    reading=json.loads(ask(url,[*pair,context],prompt,
+                           {'type':'object','properties':fields,'required':list(fields)},tag=MODEL))
+    return reading, (reading.get('treatment')=='intentional' and reading.get('required_forms_readable') is True
+                     and reading.get('visible_artifact') is False and bool(str(reading.get('evidence') or '').strip()))
+
 
 def detail_sites(image):
     """Locate separated, structured areas without relying on figure-specific landmarks."""
@@ -1285,8 +1333,10 @@ def complete_print_review(report):
     triage=report.get('visual_triage') or {}
     if triage.get('status')=='uncertain' and triage.get('issue'):
         box=triage['issue']['box']
+        finding=triage['issue'].get('symptom','')
         field=expanded(tuple(round(v*n/1000) for v,n in zip(box,size*2)),size)
-        if not any(v.get('view')=='previous_local' and tuple(v.get('pixels',()))==field for v in views):
+        if not any(v.get('view')=='previous_local' and tuple(v.get('pixels',()))==field
+                   and not confirmed_current_concern(v.get('current_pixel_check'),finding) for v in views):
             return False
     elif triage.get('status')!='clear' or triage.get('issue'):
         return False
@@ -1339,7 +1389,7 @@ def inspect(path, brief, root, preliminary, *, small=None, focus=None, draft=Non
                               source_comparison,construction_draft)
 
 
-def grade_finished_print(path, brief, root, check_structure, *, small, focus, draft, source_comparison):
+def grade_finished_print(path, brief, root, check_structure, *, small, focus, draft, source_comparison, style=None):
     """Keep one graphics lease across the structural and pixel checks on this exact print."""
     from evidence import review_session
     # A gallery process may already be reviewing the same print. Acquire its
@@ -1348,11 +1398,11 @@ def grade_finished_print(path, brief, root, check_structure, *, small, focus, dr
         preliminary=check_structure()
         report=None
         if preliminary['status']!='global':
-            report=_inspect_print(path,brief,root,preliminary,digest,small,focus,draft,source_comparison,False)
+            report=_inspect_print(path,brief,root,preliminary,digest,small,focus,draft,source_comparison,False,style)
     return preliminary,report,timings
 
 
-def _inspect_print(path,brief,root,preliminary,digest,small,focus,draft,source_comparison,construction_draft):
+def _inspect_print(path,brief,root,preliminary,digest,small,focus,draft,source_comparison,construction_draft,style=None):
     model_id=model_identity(MODEL)
     if not model_id:raise RuntimeError('缺少已安装的 Qwen3.8-27B 终审模型')
     regions=preliminary.get('regions',{})
@@ -1369,6 +1419,10 @@ def _inspect_print(path,brief,root,preliminary,digest,small,focus,draft,source_c
                                  ensure_ascii=False).encode()).hexdigest()[:16]
     if source_comparison:key+='-source'
     if construction_draft:key+='-draft-structure'
+    if style:
+        from style_profiles import PROFILE_REVISION
+        key+='-'+PROFILE_REVISION+'-'+style.name+'-local-context'
+    abstract=bool(style and style.name=='abstract')
     directory=root/'print-review'
     directory.mkdir(exist_ok=True)
     report=directory/(digest+'-'+key+'.json')
@@ -1686,7 +1740,7 @@ def _inspect_print(path,brief,root,preliminary,digest,small,focus,draft,source_c
                     stage.append(dict(pixels=list(rect),**resize_only(pair)))
                 checks.append({'stage':comparison,'fields':stage})
                 structured=[r for r in stage if r['condition']!='smooth']
-                if len(structured)>=2 and all(r['condition']=='resize_or_sharpen' for r in structured):
+                if not abstract and len(structured)>=2 and all(r['condition']=='resize_or_sharpen' for r in structured):
                     result.update(resampling_check=checks,status='global',issue={
                         'category':'unresolved_focus','operation':'redraw','box':[0,0,1000,1000],
                         'target':'print definition','symptom':'Every sampled structured area matches a resized or sharpened source.',
@@ -1717,7 +1771,8 @@ def _inspect_print(path,brief,root,preliminary,digest,small,focus,draft,source_c
             if window in windows:
                 windows.remove(window)
             windows.insert(0,window)
-            known[field]=dict(box=issue['box'],symptom=issue['target']+'. '+issue['symptom'])
+            known[field]=dict(box=issue['box'],symptom=issue['target']+'. '+issue['symptom'],
+                              same_candidate=True, observed_finding=issue['symptom'])
             result.update(triage_followup_pixels=list(field),planned=len(windows))
         store(report,result)
         url=resources.enter_context(backend(MODEL))
@@ -1769,19 +1824,31 @@ def _inspect_print(path,brief,root,preliminary,digest,small,focus,draft,source_c
                           'invented detail, halos, doubled edges or noisy sharpening. Even if BOTH sides have the same blur, '
                           'hold an unresolved focal subject. Respect intentional softness appropriate to the brief. '
                           'If the author expressly requested this area out of focus or flat, judge the smooth tonal transitions and its role in the composition. Coordinates refer to image 2 alone.')
+                if abstract:
+                    question=('Image 1 is the abstract source at matched scale. Inspect the print in image 2. '
+                              'Check whether intentional contours, colors and gradient transitions remain clean '
+                              'at the final resolution. Visible banding and introduced repeated noise, halos, '
+                              'seams or distorted boundaries are defects. Smooth untextured regions can pass. '
+                              'Coordinates refer to image 2 alone.')
+                elif style:
+                    question+=' '+style.finish+' Grade material readability in context. Require visible softness to harm the focus before failing it.'
             else:
                 question=('Inspect this actual detail from the same artwork. Apply explicit exclusions to anything actually visible here, including small background figures. A requested subject outside this crop is not missing. '
                           'Trace the physical connections visible here and inspect print quality.')
             local=kind not in ('whole','construction','palette')
             inspection_brief=crop_brief(brief) if local else brief
             guidance=inspection_brief+'\n'+constraints
+            if style:
+                guidance+='\n'+style.finish
             if construction_draft:
                 question+=' This is the composition draft before print rendering. Check visible structure, declared material and contact at this drawing scale. Fine print resolution is evaluated on a later file.'
             prompt=GUIDE+'\n'+question+' A quiet or intentionally blurred surface can pass on its own. Never guess what is outside the crop.\n'+guidance
-            if kind in ('comparison','draft-comparison'):
+            if kind in ('comparison','draft-comparison') and not abstract:
                 prompt=(detail_comparison_prompt(question,brief)+' Image 3 has two labeled panels, the whole '
                         'composition and the surrounding subject. The pink rectangle on each identifies exactly '
                         'the matching sample. Decide whether the visible marks in image 2 resolve that surface.')
+            elif kind in ('comparison','draft-comparison'):
+                prompt+=' Image 3 locates the sample within the overall composition and surrounding context.'
             if kind=='palette':
                 # These thumbnails carry color relationships, not reliable small contours.
                 # Construction and all overlapping native tiles have dedicated views.
@@ -1801,20 +1868,29 @@ def _inspect_print(path,brief,root,preliminary,digest,small,focus,draft,source_c
                 reuse=native_readings.get(native_key)
                 row=reuse[0] if reuse else inspect_native(url,view,prompt)
             elif kind=='previous_local':
-                row,prior_reading=inspect_repaired_region(url,view,known[rect]['symptom'],guidance)
+                field_context=print_field_context(image,rect,image.size)
+                row,prior_reading=inspect_repaired_region(url,view,known[rect]['symptom'],guidance,
+                    context=field_context,same_candidate=known[rect].get('same_candidate',False))
             else:
                 row=judge_view(url,view,prompt,overview=field_context)
             if kind=='whole' and row['decision']=='clear':
                 from brief_check import subject_witness
                 witnesses,contradiction=subject_witness(url,image,overview_image,brief,MODEL)
                 if contradiction:row=contradiction
-            if kind in ('comparison','draft-comparison') and row['decision']=='uncertain':
-                detail_reading=independent_detail_check(url,view,field_context,inspection_brief)
-                if detail_reading['confirmed']:
+            if kind in ('comparison','draft-comparison') and row['decision']=='uncertain' and not abstract:
+                treatment,rendering_clear=(profile_detail_treatment(url,view,field_context,style,inspection_brief)
+                    if style and (row.get('operation')=='none' or not actionable_edit(row.get('fix'))) else (None,False))
+                if not rendering_clear:
+                    detail_reading=independent_detail_check(url,view,field_context,inspection_brief)
+                if rendering_clear or (detail_reading and detail_reading['confirmed']):
                     prior_reading=row
+                    evidence=treatment['evidence'] if rendering_clear else detail_reading['trace']['improvement']
                     row=dict(decision='clear',operation='none',fix='',target='',left=0,top=0,right=0,bottom=0,
-                             evidence=detail_reading['trace']['improvement'])
+                             evidence=evidence)
+            else:
+                treatment=None
             record={'view':kind,'pixels':list(rect),'observation':row}
+            if treatment is not None:record['style_detail_treatment']=treatment
             if field_context is not None:record['context_at_two_scales']=True
             if witnesses:record['brief_witnesses']=witnesses
             if detail_reading is not None:record['blind_detail_check']=detail_reading
@@ -1874,6 +1950,11 @@ def _inspect_print(path,brief,root,preliminary,digest,small,focus,draft,source_c
                              'specify. Do not add a required corner, side or angle absent from the brief. '
                              'Describe unrelated visible errors under their own precise claim. Any '
                              'coordinates for an issue must be relative to image 1.')
+                if kind=='previous_local':
+                    overview=print_field_context(image,context,image.size)
+                    verify+=(' The last image identifies the same region in the whole artwork and its '
+                             'surrounding subject. Trace the reported part there. A different subject or '
+                             'an unidentifiable crop does not refute this claim: '+known[rect]['symptom'])
                 second=judge_view(url,region,verify,overview=overview)
                 record['context_pixels']=list(context)
                 record['corroboration']=second
@@ -1914,6 +1995,14 @@ def _inspect_print(path,brief,root,preliminary,digest,small,focus,draft,source_c
                                 third['evidence']+=' Independent whole-part reading: '+functional['problem']
                     record['independent_context']=third
                     second=third
+                if (style and second['decision']=='uncertain' and kind in ('comparison','draft-comparison')
+                        and (second.get('operation')=='none' or not actionable_edit(second.get('fix')))
+                        and not record.get('style_detail_treatment')):
+                    treatment,rendering_clear=profile_detail_treatment(url,view,field_context,style,inspection_brief)
+                    record['style_detail_treatment']=treatment
+                    if rendering_clear:
+                        second=dict(second,decision='clear',operation='none',fix='',target='',evidence=treatment['evidence'])
+                        record['independent_context']=second
                 if second['decision']=='uncertain' and kind in ('comparison','draft-comparison'):
                     record['issue_category']=issue_category(url,region,second['evidence'],inspection_brief)
                     if record['issue_category']=='unresolved_focus':
@@ -2078,8 +2167,16 @@ def _inspect_print(path,brief,root,preliminary,digest,small,focus,draft,source_c
                         if framing['explained']:
                             second=dict(second,decision='clear',operation='none',target='',fix='',evidence=framing['trace'])
                             record['independent_context']=second
+                disagreement=(kind=='previous_local' and known[rect].get('same_candidate')
+                              and second['decision']=='clear'
+                              and confirmed_current_concern(prior_reading,known[rect]['observed_finding']))
+                if disagreement:
+                    initial=prior_reading['current_condition']['trace']
+                    second=dict(second,decision='uncertain',operation='none',fix='',
+                                evidence='Inspection of the same part gave conflicting readings. '+initial)
+                    record['independent_context']=second
                 if second['decision']!='clear':
-                    box=map_box(second,context,image.size) or map_box(row,rect,image.size)
+                    box=anchor if disagreement else map_box(second,context,image.size) or map_box(row,rect,image.size)
                     verdict=second['decision']
                     if not actionable_edit(second.get('fix')) and second.get('operation')=='redraw':
                         second=dict(second,operation='none',fix='')

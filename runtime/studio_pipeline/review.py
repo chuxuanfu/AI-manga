@@ -12,7 +12,9 @@ import torch
 from model_slot import auxiliary
 
 RUNTIME=Path(__file__).resolve().parents[1]
-sys.path.insert(0,str(RUNTIME/'ComfyUI/custom_nodes'))
+# The CLI should use the tracked planner even when ComfyUI is already running
+# with its installed copy of the custom nodes.
+sys.path.insert(0,str(RUNTIME.parent/'extensions'))
 from manga_materials.automatic import probabilities, clean_components
 
 CHECKS = """Act as a critical art editor reviewing an illustration for a wallpaper.

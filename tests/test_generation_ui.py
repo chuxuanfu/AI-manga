@@ -36,11 +36,12 @@ class GenerationUITests(unittest.TestCase):
                 self.assertEqual(server.generate(data),data['request'])
                 launch.assert_called_once()
                 self.assertEqual(len(list((root/'new-jobs').iterdir())),1)
-                data.update(request='b'*32,quality='8K',style='水彩',seed=str(2**63-1),rounds=3,aspect='16:9')
+                data.update(request='b'*32,quality='8K',style='水彩',profile='anime',seed=str(2**63-1),rounds=3,aspect='16:9')
                 server.generate(data)
                 args=launch.call_args.args[0]
                 for option in ('--8k','--style=水彩','16:9',str(2**63-1),'--prompt=猫'):
                     self.assertIn(option,args)
-                for field,value in [('prompt','   '),('rounds',-1),('seed',str(2**63)),('aspect','bad')]:
+                self.assertEqual(args[args.index('--profile')+1],'anime')
+                for field,value in [('prompt','   '),('rounds',-1),('seed',str(2**63)),('aspect','bad'),('profile','bad')]:
                     with self.subTest(field=field), self.assertRaises(ValueError):
                         server.generate({**data,field:value})

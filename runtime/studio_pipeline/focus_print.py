@@ -69,6 +69,32 @@ def prepare_composition_review(source,restored,record):
     return master
 
 
+def profile_print(source, destination, aspect, profile, *, reconstructed=None):
+    """Keep native source color and geometry while admitting profile-specific fine detail."""
+    from PIL import ImageOps
+    import tempfile
+
+    with Image.open(source) as original:
+        width, height = original.size if aspect == 'auto' else map(int, aspect.split(':'))
+        size = tuple(round(3840 * dimension / max(width, height)) for dimension in (width, height))
+        resample = Image.Resampling.BICUBIC if profile.name == 'abstract' else Image.Resampling.LANCZOS
+        base = ImageOps.fit(original.convert('RGB'), size, method=resample)
+        color_profile = original.info.get('icc_profile')
+    if reconstructed is not None:
+        with Image.open(reconstructed) as candidate:
+            aligned = ImageOps.fit(candidate.convert('RGB'), size, method=Image.Resampling.LANCZOS)
+        base = Image.blend(base, aligned, profile.restoration_weight)
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(dir=destination.parent, suffix='.png', delete=False) as stream:
+        temporary = Path(stream.name)
+    try:
+        base.save(temporary, icc_profile=color_profile)
+        temporary.replace(destination)
+    finally:
+        temporary.unlink(missing_ok=True)
+    return destination
+
+
 @auxiliary
 def neural_double(source,destination):
     subprocess.run([str(ENGINE/'realesrgan-ncnn-vulkan'),'-i',str(source),'-o',str(destination),

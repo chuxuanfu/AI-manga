@@ -92,13 +92,21 @@ class ParallelReceiptsTests(unittest.TestCase):
                       ledger=ledger_version(),views=[dict(view=k,pixels=rect) for k,rect in triage_views(size)]))
         self.assertTrue(complete_print_review(report))
         from print_judge import expanded
-        report['visual_triage'].update(status='uncertain',issue={'box':[100,100,500,500]})
+        report['visual_triage'].update(status='uncertain',
+                                      issue={'box':[100,100,500,500],'symptom':'A broken attachment leaves a tool floating.'})
         self.assertFalse(complete_print_review(report))
         field=expanded((384,216,1920,1080),size)
         views.append(dict(view='previous_local',pixels=list(field),observation={'decision':'uncertain'}))
         report['planned']=len(views)
         self.assertFalse(complete_print_review(report))
         views[-1]['independent_context']={'decision':'clear'}
+        self.assertTrue(complete_print_review(report))
+        condition={'matching_part_visible':True,'defect_now':'present','trace':'present'}
+        views[-1]['current_pixel_check']={'current_condition':condition}
+        self.assertTrue(complete_print_review(report))
+        condition['trace']='The foreground arm appears to attach to the distant support.'
+        self.assertFalse(complete_print_review(report))
+        report['visual_triage']['issue']['symptom']='The gradient appears to have too little variation.'
         self.assertTrue(complete_print_review(report))
         views.pop()
         report['visual_triage'].update(status='clear',issue=None)

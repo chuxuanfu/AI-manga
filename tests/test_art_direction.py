@@ -39,6 +39,44 @@ class ArtDirectionTests(unittest.TestCase):
         with patch.dict(self.evaluation,{'reference_sha256':'stale'}):
             self.assertEqual(evaluate(),('global',False))
 
+    def test_landmark_print_requires_photographic_appearance_and_location_evidence(self):
+        brief='Photorealistic travel photograph of a real world landmark. Mount Fuji from Arakurayama.'
+        self.assertFalse(art.ready(self.evaluation,brief))
+        self.evaluation['criteria']=art.PHOTO_CRITERIA
+        reading=self.evaluation['reading']
+        reading.update(photographic_appearance='credible',landmark_identity='credible',
+                       photographic_evidence='Morning side light agrees across the roof tiers.',
+                       landmark_evidence='Five red tiers stand against the broad cone of Fuji.')
+        record={'prompt':brief,'art_policy':art.POLICY,'工作流':'reference-illustration-v1',
+                'reviews':[dict(hash='abc',stage='final-art',review=art.assessment_result(self.evaluation,brief))]}
+        self.assertTrue(workmanship_confirmed(record,'abc'))
+        for field,value in [('photographic_appearance','obviously_synthetic'),
+                            ('landmark_identity','material_mismatch'),
+                            ('landmark_identity','uncertain'),('photographic_evidence','')]:
+            with patch.dict(reading,{field:value}):
+                self.assertEqual(art.assessment_result(self.evaluation,brief)['status'],'global')
+                self.assertFalse(workmanship_confirmed(record,'abc'))
+
+    def test_clean_landmark_wallpaper_rejects_uncertain_or_visible_graphics(self):
+        brief = ('Photorealistic travel photograph of a real world landmark. '
+                 'Big Ben at dusk. The entire frame is clean, edge-to-edge photography.')
+        self.assertEqual(art.criteria_for(brief), art.CLEAN_PHOTO_CRITERIA)
+        self.evaluation['criteria'] = art.CLEAN_PHOTO_CRITERIA
+        reading = self.evaluation['reading']
+        reading.update(photographic_appearance='credible', landmark_identity='credible',
+                       photographic_evidence='The warm window light is reflected in the river.',
+                       landmark_evidence='The stone tower retains its recognizable silhouette.')
+        self.assertFalse(art.ready(self.evaluation, brief))
+        for verdict in ('present', 'uncertain'):
+            reading.update(artwork_overlay=verdict, overlay_evidence='Digits float over the sky.')
+            result = art.assessment_result(self.evaluation, brief)
+            self.assertEqual(result['status'], 'global')
+            self.assertIn('Digits float over the sky.', result['note'])
+        reading.update(artwork_overlay='clear', overlay_evidence='The clock is mounted in the stone tower.')
+        self.assertTrue(art.ready(self.evaluation, brief))
+        reading['overlay_evidence'] = ''
+        self.assertFalse(art.ready(self.evaluation, brief))
+
     def test_major_faults_remain_blocking_and_uncertainty_is_not_cosmetic(self):
         import json
         report=dict(status='local',issue=dict(operation='redraw',box=[100,200,400,500],symptom='Check the rim of the cup'))

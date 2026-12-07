@@ -20,6 +20,9 @@ from PIL import Image, ImageDraw, UnidentifiedImageError
 
 from studio import ROOT, RUNTIME, IMAGES, PYTHON, protected, settings
 
+sys.path.insert(0, str(RUNTIME/'studio_pipeline'))
+from style_profiles import PROFILE_OPTIONS, PROFILES
+
 PORT = 8195
 ADDRESS = f'http://127.0.0.1:{PORT}'
 UPLOAD_LIMIT = 256 * 1024**2
@@ -136,16 +139,19 @@ class Editor(ThreadingHTTPServer):
             raise ValueError('请填写画面描述（最多 20000 字）。')
         aspect=data.get('aspect','auto')
         quality=data.get('quality','4K')
+        profile=data.get('profile','auto')
         style=data.get('style','')
         seed=data.get('seed','')
         rounds=data.get('rounds',1)
         if aspect not in ('auto','2:3','3:2','9:16','16:9','1:1') or quality not in ('4K','8K'):
             raise ValueError('画幅或输出规格无效。')
-        if not isinstance(style,str) or len(style)>500 or type(rounds) is not int or not 0<=rounds<=10:
+        if profile not in PROFILE_OPTIONS or not isinstance(style,str) or len(style)>500 or type(rounds) is not int or not 0<=rounds<=10:
             raise ValueError('画风或轮数无效。')
         if not isinstance(seed,str) or seed and (not re.fullmatch(r'[0-9]{1,19}',seed) or int(seed)>=2**63):
             raise ValueError('种子须在 0 到 9223372036854775807 之间。')
         options=['--prompt='+prompt.strip(), '--aspect',aspect, '--max-rounds',str(rounds)]
+        if profile!='auto':
+            options.extend(['--profile',profile])
         if style.strip():
             options.append('--style='+style.strip())
         if seed:
@@ -308,6 +314,9 @@ class Handler(BaseHTTPRequestHandler):
             ended=proc is not None and proc.poll() is not None
             rounds=state.get('rounds') or []
             last=rounds[-1] if rounds else {}
+            review_path=job/last['directory']/'review.json' if last.get('directory') else None
+            review=json.loads(review_path.read_text()) if review_path and review_path.is_file() else state
+            style=PROFILES.get(review.get('style_profile'))
             terminal=state.get('status','').startswith(('达到指定轮数','本地运行故障','已结束','需要人工 review'))
             message=state.get('status') or '正在准备本地模型'
             if not done and not terminal and proc is None:
@@ -327,7 +336,8 @@ class Handler(BaseHTTPRequestHandler):
                     detail=stream.read().decode('utf-8','replace').strip()[-2000:]
             return self.reply(dict(status=message,reason=state.get('delivery_reason') or last.get('原因',''),title=manual.get('title') or state.get('prompt',''),manual=bool(manual),round=len(rounds),log=detail,
                                    done=ended or done or terminal,accepted=done and filename in available,folder=str(job),
-                                   images=available,relative=job.relative_to(IMAGES).as_posix(),exported=state.get('exported_to')))
+                                   images=available,relative=job.relative_to(IMAGES).as_posix(),exported=state.get('exported_to'),
+                                   profile=style.label if style else '',profile_selection=review.get('style_selection')))
         self.reply({'error':'找不到页面。'},404)
 
     def dispatch(self,post):

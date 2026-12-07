@@ -24,7 +24,8 @@ from reference_review import compare
 from structure import inspect_structure
 from construction_review import review as review_construction
 from review import audit, RUNTIME, CHECKS
-from manga_materials.planner import plan_scene, requested_medium
+from manga_materials.planner import plan_scene, planned_profile, requested_medium
+from style_profiles import PROFILE_OPTIONS, PROFILE_REVISION, PROFILES, abstract_description, choose_profile
 from focus_print import PATCH, centers, sampled_surfaces, combine_source, detail_graph, finish_neural, neural_double, repair_print_pair, preserve_source_marks
 from local_patch import confine_edit, mask_bounds, merge_selection, selection_mask
 from masks import object_mask, structural_composite
@@ -532,9 +533,11 @@ def main(resources):
     parser.add_argument('-o','--output-dir',type=Path,help='将选中的校样或通过终审的成品复制到此目录')
     parser.add_argument('--aspect',choices=('auto','2:3','3:2','9:16','16:9','1:1'),default='auto',help='画幅比例，默认从描述判断，未指定时为 2:3')
     parser.add_argument('--print-method',choices=('auto','restoration','tiled'),default='auto',
-                        help='4K 初次精绘方式。自动模式在支持的设备上优先从底图用 SeedVR2 重建')
+                        help='4K 初次精绘方式。自动模式按壁纸风格选择，或指定重建或分块')
     parser.add_argument('--base-model',choices=('auto','qwen-image-2512','qwen-image-2512-full'),default='auto',help='纯文字底图绘制模型，默认自动搭配候选')
     parser.add_argument('--style',help='可选画材或画风，例如透明水彩')
+    parser.add_argument('--profile',choices=PROFILE_OPTIONS,default='auto',
+                        help='壁纸风格流程。默认由本地模型识别，也可指定漫画、摄影或抽象')
     parser.add_argument('--accept-final',metavar='SHA256',help='目检后，按当前母版指纹标记定稿')
     parser.add_argument('--skip-focus',nargs='*',type=int,choices=(1,2,3),default=None,help='对照后撤回指定编号的8K局部采样；不带编号可全部恢复。')
     parser.add_argument('--8k',dest='eight_k',action='store_true',help='在默认 4K 成品之外生成并审查 8K')
@@ -622,6 +625,8 @@ def main(resources):
             args.prompt=earlier['prompt']
             if args.seed is None:args.seed=earlier.get('seed')
             if earlier.get('原生4K'):args.native_4k=True
+            if args.profile=='auto' and earlier.get('style_profile') in PROFILES:
+                args.profile=earlier['style_profile']
             if earlier.get('输出模式')=='全幅双级扩散':args.full_8k_diffusion=True
             args.eight_k=args.eight_k or earlier.get('delivery_edge',7680)==7680
             if not args.from_image and not args.reviewed_image:
@@ -689,9 +694,19 @@ def main(resources):
         positive,raw=plan_scene(prompt)
         rec=dict(prompt=prompt,seed=seed,positive=positive,parts=json.loads(raw),reviews=[],status='选片',工作流='reference-illustration-v1',原生4K=(args.native_4k or any(t in prompt.lower().replace(' ','') for t in ('原生4k','native4k'))),画法参考=hashlib.sha256((INPUT/REFERENCE).read_bytes()).hexdigest())
         rec['画法自适应']=True
-        if not (args.reviewed_image or args.review_print or args.repair_box or args.selection_mask):
+        if not (args.repair_box or args.selection_mask) and (args.profile!='auto' or not (args.reviewed_image or args.review_print)):
             rec['art_policy']=ART_POLICY
-        rec['画材']=KEY_VISUAL if KEY_VISUAL in prompt else requested_medium(prompt)
+            detected_medium=requested_medium(prompt)
+            if KEY_VISUAL in prompt:
+                detected_medium='Japanese anime key visual'
+            style, selection=choose_profile(args.profile,detected_medium,planned_profile(prompt),prompt)
+            if style:
+                rec.update(style_profile=style.name, style_selection=selection)
+                rec['画材']=style.medium if selection=='manual' else (detected_medium or style.medium)
+                if style.name=='abstract':
+                    rec['positive'],rec['abstract_scenery']=abstract_description(prompt,positive)
+        if '画材' not in rec:
+            rec['画材']=KEY_VISUAL if KEY_VISUAL in prompt else requested_medium(prompt)
         rec['delivery_edge']=7680 if args.eight_k else 3840
         rec['输出模式']=('全幅双级扩散' if args.full_8k_diffusion else '全幅4K扩散与8K焦点精修') if args.eight_k else '全幅4K精绘'
         rec['笔触参考']=hashlib.sha256((INPUT/BRUSHWORK).read_bytes()).hexdigest()
@@ -701,10 +716,14 @@ def main(resources):
     if args.aspect!='auto':rec['aspect']=args.aspect
     if args.round_worker:rec['执行模式']='离线自动定稿'
     reference_style=rec.get('工作流')=='reference-illustration-v1'
+    style=PROFILES.get(rec.get('style_profile'))
     art_first=(rec.get('art_policy')==ART_POLICY and not (args.selection_mask or args.repair_box
-               or args.review_print or args.reviewed_image or rec.get('指定修正')))
-    anime_painting=(KEY_VISUAL in prompt or (art_first and anime_finish(rec.get('画材')) and
-                   rec.get('base_model',args.base_model)=='auto'))
+               or rec.get('指定修正')) and (style is not None or not (args.review_print or args.reviewed_image)))
+    anime_painting=((style is None or style.name=='anime') and
+                    (KEY_VISUAL in prompt or (art_first and anime_finish(rec.get('画材')) and
+                     rec.get('base_model',args.base_model)=='auto')))
+    if style:
+        print('壁纸风格',style.label,flush=True)
     if args.native_4k and not rec.get('原生4K'):
         parser.error('继续原任务时请保持原画幅，新画幅请建立新任务。')
     if reference_style and rec['画法参考']!=hashlib.sha256((INPUT/REFERENCE).read_bytes()).hexdigest():
@@ -740,7 +759,7 @@ def main(resources):
                 raise SystemExit(2)
         reserve_redraw(stage)
 
-    from focus_print import prepare_composition_review
+    from focus_print import prepare_composition_review, profile_print
     prepared_prints={}
     def reconstruct_print(source_path,stage,print_seed):
         from restoration import restoration_graph
@@ -755,6 +774,9 @@ def main(resources):
         save(job/(stage+'-workflow.json'),graph.ui())
         outputs=post_graph(graph.api,args.port,job,stage,graph.ui())
         result=preserve_source_marks(source_path,output_image(outputs[node]))
+        if style and args.print_method=='auto':
+            result=profile_print(source_path,job/'pending-review'/(stage+'-'+style.name+'.png'),
+                                 rec.get('aspect','auto'),style,reconstructed=result)
         if not args.selection_mask:
             remember(result,stage,print_ready=True)
             prepared_prints[cache_key]=result
@@ -762,7 +784,7 @@ def main(resources):
 
     def prepare_repaint(path,label):
         remember(path,label)
-        if not args.round_worker or not four_only or args.selection_mask or args.repair_box:return False
+        if style or not args.round_worker or not four_only or args.selection_mask or args.repair_box:return False
         from restoration import prefer_source_reconstruction
         with Image.open(path) as image:
             restore=prefer_source_reconstruction(args.print_method,max(image.size),RUNTIME/'ComfyUI/models')
@@ -780,7 +802,9 @@ def main(resources):
             earlier=args.retry_round/'review.json'
             if earlier.is_file():direction=last_finish_direction(json.loads(earlier.read_text()))
         if art_first:
-            caption+=' '+ART_DIRECTION
+            caption+=' '+(style.draft if style else ART_DIRECTION)
+            if style and rec.get('style_selection')=='manual':
+                caption+=' Use the chosen visual medium throughout even if the scene text mentions another medium.'
         if direction:caption+=' '+direction
         from brief_check import drawing_identity_details
         landmarks=drawing_identity_details(prompt)
@@ -794,7 +818,7 @@ def main(resources):
         size={(832,1248):(1248,1872),(1248,832):(1872,1248),(720,1280):(1152,2048),(1280,720):(2048,1152),(1024,1024):(1536,1536)}[width,height]
         if rec.get('原生4K'):
             size=tuple(round(v*3840/max(size)/16)*16 for v in size)
-        if not prompt.isascii():
+        if not prompt.isascii() and not (style and style.name=='abstract'):
             caption+=' Original request (use its species, colours and counts): '+prompt
         # A single style reference can also copy the example pose. Give complete jobs
         # both an independent layout and a text-only alternative to select from.
@@ -823,8 +847,11 @@ def main(resources):
             # brief, independently of any earlier image or rejected silhouette.
             native={(832,1248):(1088,1632),(1248,832):(1632,1088),(720,1280):(1008,1792),(1280,720):(1792,1008),
                     (1024,1024):(1328,1328)}[width,height]
-            direction=('Draw the finished illustration in the medium and palette specified by the author. '
+            direction=('Create a finished image in the requested medium and palette. ' if style else
+                       'Draw the finished illustration in the medium and palette specified by the author. '
                        'When unspecified, use a Japanese storybook illustration style. ')
+            if style and style.name=='abstract' and not full:
+                native=size
             if full:
                 native={(832,1248):(1056,1584),(1248,832):(1584,1056),(720,1280):(928,1664),
                         (1280,720):(1664,928),(1024,1024):(1328,1328)}[width,height]
@@ -834,8 +861,11 @@ def main(resources):
                 sample=local_image(technique.convert('RGB'))
             graph=reference_draft(caption,draw_seed,*size,name,reference=sample,layout=True)
             rec['画材技法样片']=study.name
+        elif style and style.name!='anime':
+            graph=text_draft(caption,draw_seed,*size,name)
         elif (text_first and index==1) or (own_first and index==0) or (not own_first and index==2 and rec.get('画法自适应')):
-            direction=('Follow the medium and palette in the request. When unspecified, draw a finished Japanese storybook illustration. '
+            direction=('Follow the medium and palette in the request. '
+                       + ('' if style else 'When unspecified, draw a finished Japanese storybook illustration. ')+
                        'Place each principal subject once. At every overlap, keep the nearer contour legible. Show a plausible support or occluding surface for visible figures, tools and animals. Preserve all requested interactions. ')
             graph=text_draft(direction+caption,draw_seed,*size,name)
         elif index==1 and not rec.get('原生4K'):
@@ -874,7 +904,8 @@ def main(resources):
             if qwen_layout:
                 paint=anime_color_pass(rec['上色标签'],draw_seed,destination,source,strength=.40,edge=max(size))
             else:
-                paint=anime_color_pass(rec['上色标签'],draw_seed,destination,source)
+                paint=anime_color_pass(rec['上色标签'],draw_seed,destination,source,
+                                      strength=.48 if style else .64)
         else:
             paint=paint_key_visual(prompt,draw_seed,size,destination,source)
         stage=label+'-color'
@@ -885,24 +916,33 @@ def main(resources):
         return colored
     if args.native_only:
         args.proof_only=True
-    def check(path,stage,focus=None):
+    def check(path,stage,focus=None,source=None):
         key = hashlib.sha256(path.read_bytes()).hexdigest()
         if art_first:
-            from art_direction import assess, assessment_result, REFERENCE as art_reference
+            from art_direction import assess, assessment_result, criteria_for_style, REFERENCE as art_reference
             from evidence import model_identity
-            from print_judge import MODEL as art_reader
+            from print_judge import MODEL as art_reader, fingerprint as file_hash
             identity=model_identity(art_reader)
             reference_id=hashlib.sha256(art_reference.read_bytes()).hexdigest()
+            criteria=criteria_for_style(prompt,style)
+            source_hash=file_hash(source) if style and source is not None else None
             for row in reversed(rec['reviews']):
                 evidence=row['review'].get('art_direction',{})
                 if (row.get('hash')==key and evidence.get('model_id')==identity and identity
-                        and evidence.get('policy')==ART_POLICY and evidence.get('reference_sha256')==reference_id):
+                        and evidence.get('policy')==ART_POLICY and evidence.get('reference_sha256')==reference_id
+                        and evidence.get('criteria')==criteria
+                        and evidence.get('style_profile')==(style.name if style else None)
+                        and (not style or evidence.get('style_revision')==PROFILE_REVISION)
+                        and evidence.get('style_source_sha256')==source_hash):
                     if row['stage']!=stage:
                         rec['reviews'].append(dict(row,stage=stage,file=os.path.relpath(path,job),elapsed_seconds=0))
                         save(manifest,rec)
                     return row['review']
             started=time.monotonic()
-            result=assessment_result(assess(path,prompt),prompt)
+            interpretation=rec['positive'] if style and style.name=='abstract' else None
+            evaluation=assess(path,prompt,style=style,source=source,abstract_plan=interpretation,
+                              abstract_scenery=rec.get('abstract_scenery'))
+            result=assessment_result(evaluation,prompt,style=style,source_hash=source_hash)
             rec['reviews'].append(dict(file=os.path.relpath(path,job),hash=key,stage=stage,
                                        elapsed_seconds=round(time.monotonic()-started,2),review=result))
             save(manifest,rec)
@@ -1046,13 +1086,25 @@ def main(resources):
             return ''
         return final_repaint_direction(assessment.get('参考比较') or {})
 
-    def check_composition(path,label,prepared_print=None):
+    def check_composition(path,label,prepared_print=None,before_color=None):
+        if path==before_color:
+            before_color=None
         if not args.from_image and not args.repair_box:
             from framing import prepare_full_bleed
             from lettering import clean_lettering
             if prepared_print is None and not rec.get('原生4K') and not args.native_only:
                 path=prepare_full_bleed(path,prompt)
         result=check(prepared_print,'final-art') if prepared_print else check(path,label)
+        if (style and style.name=='anime' and before_color and path!=before_color
+                and not usable(result)):
+            original=prepare_full_bleed(before_color,prompt)
+            original_grade=check(original,label+'-before-color')
+            if usable(original_grade):
+                rec.setdefault('上色回退',[]).append({
+                    'stage':label,'reason':result['note'],'source':str(original),
+                })
+                save(manifest,rec)
+                return original,original_grade
         if art_first or result.get('visual_triage',{}).get('issue'):
             return path,result
         if not args.from_image and not args.repair_box and usable(result):
@@ -1210,11 +1262,12 @@ def main(resources):
             elif holder:
                 result=check(path,label)
             else:
+                before_color=path
                 path=color_candidate(path,label,seed+373+i)
                 prepared_print=None
                 # Prepare the first real print before potentially lengthy draft audits.
                 # An unchanged source produces the same graph digest at final refinement.
-                if i==0 and args.round_worker and four_only and not args.from_image and not holder:
+                if i==0 and args.round_worker and four_only and not args.from_image and not holder and not style:
                     from restoration import prefer_source_reconstruction
                     with Image.open(path) as frame:
                         restore=prefer_source_reconstruction(args.print_method,max(frame.size),RUNTIME/'ComfyUI/models')
@@ -1225,7 +1278,7 @@ def main(resources):
                         if count==1:
                             prepared_print=prepare_composition_review(path,early,rec)
                             save(manifest,rec)
-                path,result=check_composition(path,label,prepared_print)
+                path,result=check_composition(path,label,prepared_print,before_color=before_color)
                 if prepared_print and result.get('status')=='global':
                     if painting_feedback(result):
                         # Route the recorded rejection into the final repair stage.
@@ -1297,6 +1350,7 @@ def main(resources):
                 hist=post_graph(graph.api,args.port,job,label,graph.ui() if reference_style else None)
                 new_path=output_image(hist[str(len(graph.nodes))])
                 remember(new_path,label)
+                before_color=new_path
                 new_path=color_candidate(new_path,label,seed+1173+i)
                 if args.round_worker and four_only and not args.proof_only and not args.native_only and not rec.get('原生4K'):
                     from framing import prepare_full_bleed
@@ -1304,7 +1358,7 @@ def main(resources):
                 restored=prepare_repaint(new_path,label)
                 prepared=prepare_composition_review(new_path,restored,rec) if restored and not args.proof_only else None
                 if prepared:save(manifest,rec)
-                new_path,result=check_composition(new_path,label,prepared)
+                new_path,result=check_composition(new_path,label,prepared,before_color=before_color)
                 if prepared and result['status']=='global':
                     if painting_feedback(result):
                         approved=new_path;break
@@ -1342,6 +1396,12 @@ def main(resources):
                 bound=3840 if rebuilt_source else (2304 if reference_style else 1536)
                 composition.thumbnail((bound,bound),Image.Resampling.LANCZOS)
             source=local_image(composition)
+        if four_only and style and style.name=='abstract' and args.print_method=='auto':
+            master=profile_print(source_path,job/'pending-review'/(stage+'-abstract.png'),
+                                 rec.get('aspect','auto'),style)
+            rec['精绘区域报告']={'覆盖':'保留抽象形体与渐变','长边':[3840]}
+            save(manifest,rec)
+            return master,None
         if four_only and source_edge<3840:
             from restoration import prefer_source_reconstruction
             # Resume a previously submitted graph with its own files and seed.
@@ -1353,6 +1413,8 @@ def main(resources):
                 from print_judge import fingerprint as image_fingerprint
                 rec['当前4K重建底图指纹']=image_fingerprint(source_path)
                 rec['精绘区域报告']={'覆盖':'全幅源图条件扩散重建','长边':[3840]}
+                if style and args.print_method=='auto':
+                    rec['精绘区域报告']['重建细节比例']=style.restoration_weight
                 save(manifest,rec)
                 return master,None
         focus_mode=rec.get('输出模式')=='全幅4K扩散与8K焦点精修'
@@ -1364,7 +1426,8 @@ def main(resources):
             scales=([3840] if not native_four else [])+([] if four_only or focus_mode else [7680])
             subjects={edge:print_subjects(composition,edge,job/(stage+'-tile-subjects-'+str(edge)+'.json'),constraints=restrictions) for edge in scales}
             graph,ids=print_graph(source,prefix+'/pending-review/'+stage,seed+320,native_four=native_four,
-                                  medium=medium+' '+restrictions,four_steps=4,four_only=four_only or focus_mode,upscale_model=NATURAL_UP if natural_sr else UP,tile_subjects=subjects)
+                                  medium=' '.join((medium,restrictions,style.finish if style else '')),
+                                  four_steps=4,four_only=four_only or focus_mode,upscale_model=NATURAL_UP if natural_sr else UP,tile_subjects=subjects)
         else:
             graph,ids=finish(source,prompt,prefix+'/pending-review/'+stage,seed+320)
         save(job/(stage+'workflow.json'),graph.ui())
@@ -1729,12 +1792,27 @@ def main(resources):
         print_focus=dict(rec.get('精绘区域报告') or {})
         if repair_check:print_focus['repair_check']=repair_check
         baseline=approved if four_only else small
-        final,judged,timings=grade_finished_print(master,prompt,job,lambda:check(master,label,focus),
-            small=baseline,focus=print_focus,draft=None if four_only else approved,source_comparison=four_only)
+        final,judged,timings=grade_finished_print(master,prompt,job,lambda:check(master,label,focus,source=baseline),
+            small=baseline,focus=print_focus,draft=None if four_only else approved,source_comparison=four_only,
+            style=style if art_first else None)
         rec.setdefault('终审设备耗时',{})[label]=timings
         if judged is None:
             rec['终审退回原因']=final['note']
-            candidate=repaint_finish(master,approved,final) if attempt==0 and not (repair_check or args.repair_box or args.selection_mask) else None
+            can_revise=attempt==0 and not (repair_check or args.repair_box or args.selection_mask)
+            reading=final.get('art_direction',{}).get('reading',{})
+            if (can_revise and four_only and style and args.print_method=='auto'
+                    and reading.get('print_style')=='degraded'
+                    and rec.get('精绘区域报告',{}).get('重建细节比例')):
+                from dataclasses import replace
+                stage='softer-style-print'
+                reserve_redraw(stage)
+                master=profile_print(approved,job/'pending-review'/(stage+'.png'),aspect,
+                                     replace(style,restoration_weight=.5),reconstructed=master)
+                rec['精绘区域报告']['重建细节比例'] *= .5
+                rec['4K风格保留返工']=reading.get('print_style_evidence')
+                save(manifest,rec)
+                continue
+            candidate=repaint_finish(master,approved,final) if can_revise else None
             if candidate:
                 approved=candidate
                 focus=None
@@ -1815,6 +1893,7 @@ def main(resources):
             already_restored=(restored_source==fingerprint(approved) if restored_source else rec.get('初次4K方法')=='SeedVR2')
             if (attempt==0 and needs_detail and not local_defect and not repair_check and not args.candidate_image
                     and not already_restored and args.print_method!='tiled'
+                    and not (style and style.name=='abstract' and args.print_method=='auto')
                     and native_edge<3840 and restoration_available(RUNTIME/'ComfyUI/models')):
                 # Compare against the actual selected drawing. A final with a later structural
                 # repair must not be replaced by an earlier, uncorrected source.
@@ -1827,7 +1906,7 @@ def main(resources):
                 rec['4K源图重建']={'底图':str(approved),'前一版本':str(prior_master),'模型任务':stage+'-task.json'}
                 save(manifest,rec)
                 continue
-            if pixels and pixels not in tried_focus_fields:
+            if pixels and pixels not in tried_focus_fields and not (style and style.name=='abstract'):
                 tried_focus_fields.add(pixels)
                 stage=f'print-definition-{attempt+1}'
                 revised=repaint_definition(master,pixels,rec.get('画材','')+' '+print_constraints(prompt),seed+17041+attempt,job,stage,

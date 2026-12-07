@@ -52,6 +52,8 @@ def checkpoint(folder, path, stage, *, print_ready=False, observed_at=None):
     ready=time.time() if observed_at is None else observed_at
     first=previous.get('first_4k_at') if same_run else None
     if ready>(first or clock['started'])+clock['seconds']:return
+    # Keep the latest finished 4K canvas while a later draft is being rebuilt.
+    if first and not print_ready and max(previous.get('source_size') or [0])>=3840:return
     path=Path(path)
     stat=path.stat()
     identity=[str(path.resolve()),stat.st_mtime_ns,stat.st_size]

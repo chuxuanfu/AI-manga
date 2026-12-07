@@ -37,7 +37,10 @@ pre{font-size:12px;max-height:15rem;overflow:auto;background:#f5f6f2;padding:10p
 <div><label for="aspect">画幅</label><select id="aspect"><option value="auto">根据描述决定</option><option>16:9</option><option>9:16</option><option>3:2</option><option>2:3</option><option>1:1</option></select></div>
 <div><label for="quality">输出尺寸</label><select id="quality"><option value="4K">4K</option><option value="8K">4K + 8K</option></select></div>
 </div>
-<div><label for="style">画风（可选）</label><input id="style" maxlength="500" placeholder="例如，日系商业插画、透明水彩"></div>
+<div class="pair">
+<div><label for="profile">风格流程</label><select id="profile"><option value="auto">自动识别</option><option value="anime">日系漫画</option><option value="photography">写实摄影</option><option value="abstract">抽象设计</option></select></div>
+<div><label for="style">画法补充（可选）</label><input id="style" maxlength="500" placeholder="例如，胶片纪实、透明水彩"></div>
+</div>
 <details><summary>生成设置</summary><div class="pair">
 <div><label for="rounds">最多尝试轮数</label><select id="rounds"><option value="1">1 轮</option><option value="2">2 轮</option><option value="3">3 轮</option><option value="0">时限内持续尝试</option></select></div>
 <div><label for="seed">起始种子</label><input id="seed" inputmode="numeric" pattern="[0-9]{1,19}" placeholder="随机"></div>
@@ -49,7 +52,7 @@ pre{font-size:12px;max-height:15rem;overflow:auto;background:#f5f6f2;padding:10p
 <div id="history" hidden><label for="recent">最近的网页任务</label><select id="recent"></select></div>
 <p class="muted" id="empty">提交后可在这里查看进度和定稿。</p>
 <div id="job" hidden>
-<p id="status" role="status"></p><p id="info"></p>
+<p id="status" role="status"></p><p id="job-profile" hidden></p><p id="info"></p>
 <img id="preview" alt="通过本地终审的成品预览" hidden>
 <div id="actions"></div>
 <details><summary>任务目录与运行日志</summary><p id="folder"></p><pre id="log"></pre></details>
@@ -71,6 +74,9 @@ function addAction(label,href,newTab){
 }
 function display(id,data){
  el('status').textContent=(data.round?'第 '+data.round+' 轮 · ':'')+data.status;
+ const profile=el('job-profile');
+ profile.hidden=!data.profile;
+ profile.textContent=data.profile ? data.profile+' · '+({manual:'手动选择',automatic:'自动识别',default:'默认风格'}[data.profile_selection]||'') : '';
  const latest=data.log?.split('\n').filter(line=>line.trim()).at(-1);
  el('info').textContent=data.reason||(!data.done&&latest?latest.slice(-240):'');
  el('folder').textContent=[data.folder,data.exported].filter(Boolean).join('\n');
@@ -89,6 +95,7 @@ function display(id,data){
 async function watch(id){
  clearTimeout(timer);watching=id;
  el('recent').value=id;el('empty').hidden=true;el('job').hidden=false;el('preview').hidden=true;
+ el('job-profile').hidden=true;
  el('actions').replaceChildren();el('status').textContent='读取任务…';
  for(const key of ['info','log','folder'])el(key).textContent='';
  async function poll(){
@@ -118,7 +125,7 @@ el('form').onsubmit=async event=>{
  event.preventDefault();if(el('submit').disabled)return;
  el('prompt-error').hidden=true;
  const values={prompt:el('prompt').value.trim(),aspect:el('aspect').value,quality:el('quality').value,
-  style:el('style').value.trim(),rounds:Number(el('rounds').value),seed:el('seed').value.trim()};
+  profile:el('profile').value,style:el('style').value.trim(),rounds:Number(el('rounds').value),seed:el('seed').value.trim()};
  if(!values.prompt){el('prompt').focus();return}
  const encoded=JSON.stringify(values);
  if(!requestId||encoded!==payload){requestId=crypto.randomUUID().replaceAll('-','');payload=encoded}
